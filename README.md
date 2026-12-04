@@ -54,6 +54,9 @@ Savi receives the most recent eight conversation exchanges as separate user and
 assistant messages. The optional chat request `date` is the selected month in
 `yyyy-MM` format. Financial tool results are capped and indicate when rows were
 omitted; they must not be treated as complete totals when truncated.
+Savi can list the authenticated user's active fixed-bill templates independently
+of the selected month. Advanced chat models use `reasoning_effort=none` with
+Chat Completions so that function tools remain available.
 
 The `purchase_date` column stores the actual date independently of `bill_date`,
 which is the billing month. Newly created installments keep the original

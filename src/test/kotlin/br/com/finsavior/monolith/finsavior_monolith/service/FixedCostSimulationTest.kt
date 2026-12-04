@@ -2,8 +2,10 @@ package br.com.finsavior.monolith.finsavior_monolith.service
 
 import br.com.finsavior.monolith.finsavior_monolith.config.ai.MCPToolsConfig
 import br.com.finsavior.monolith.finsavior_monolith.model.dto.BillTableDataDTO
+import br.com.finsavior.monolith.finsavior_monolith.model.dto.FixedBillDTO
 import br.com.finsavior.monolith.finsavior_monolith.model.enums.BillTableEnum
 import br.com.finsavior.monolith.finsavior_monolith.model.enums.BillTypeEnum
+import br.com.finsavior.monolith.finsavior_monolith.model.enums.FixedBillGenerationStrategyEnum
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
@@ -13,9 +15,30 @@ import java.math.BigDecimal
 
 class FixedCostSimulationTest {
     @Test
+    fun `fixed bill tool returns active templates and reports truncation`() {
+        val fixedBills = mock<FixedBillService>()
+        val service = MCPToolsConfig(mock(), mock(), mock(), mock(), mock(), mock(), mock(), fixedBills)
+        val template = FixedBillDTO(
+            id = 1, billName = "Gym", billValue = BigDecimal("185.00"), billDescription = null,
+            billCategory = "personal_care", billType = BillTypeEnum.EXPENSE,
+            billTable = BillTableEnum.CREDIT_CARD, paymentType = null, cardId = "71",
+            dayOfMonth = 18, startBillDate = "Sep 2026",
+            generationStrategy = FixedBillGenerationStrategyEnum.MONTHLY_FIRST_DAY,
+            active = true, instanceCount = 1, paidCount = 0
+        )
+        whenever(fixedBills.listFixedBills()).thenReturn(
+            (1L..61L).map { template.copy(id = it) } + template.copy(id = 100, active = false)
+        )
+        val result = service.loadFixedBills()
+        assertEquals(61, result.totalCount)
+        assertEquals(60, result.items.size)
+        assertEquals(true, result.truncated)
+    }
+
+    @Test
     fun `calculates complete amounts and rejects exclusions outside fixed costs`() {
         val bills = mock<BillService>()
-        val service = MCPToolsConfig(mock(), mock(), mock(), bills, mock(), mock(), mock())
+        val service = MCPToolsConfig(mock(), mock(), mock(), bills, mock(), mock(), mock(), mock())
         val main = (1L..61L).map { bill(it, BillTableEnum.MAIN, recurrent = true) }
         val card = listOf(bill(62, BillTableEnum.CREDIT_CARD, installment = true))
         whenever(bills.loadMainTableData("Dec 2026")).thenReturn(main)

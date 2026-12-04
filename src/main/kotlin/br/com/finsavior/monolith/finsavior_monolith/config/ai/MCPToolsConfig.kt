@@ -5,6 +5,7 @@ import br.com.finsavior.monolith.finsavior_monolith.model.dto.BillTableDataDTO
 import br.com.finsavior.monolith.finsavior_monolith.model.dto.CardDTO
 import br.com.finsavior.monolith.finsavior_monolith.model.dto.ChatMessageDTO
 import br.com.finsavior.monolith.finsavior_monolith.model.dto.GoalDTO
+import br.com.finsavior.monolith.finsavior_monolith.model.dto.FixedBillDTO
 import br.com.finsavior.monolith.finsavior_monolith.model.dto.ProfileDataDTO
 import br.com.finsavior.monolith.finsavior_monolith.model.enums.PlanTypeEnum
 import br.com.finsavior.monolith.finsavior_monolith.model.enums.BillTypeEnum
@@ -12,6 +13,7 @@ import br.com.finsavior.monolith.finsavior_monolith.service.AiChatService
 import br.com.finsavior.monolith.finsavior_monolith.service.BillService
 import br.com.finsavior.monolith.finsavior_monolith.service.CardService
 import br.com.finsavior.monolith.finsavior_monolith.service.GoalService
+import br.com.finsavior.monolith.finsavior_monolith.service.FixedBillService
 import br.com.finsavior.monolith.finsavior_monolith.service.TermsAndPrivacyService
 import br.com.finsavior.monolith.finsavior_monolith.service.UserService
 import dev.langchain4j.agent.tool.P
@@ -29,6 +31,12 @@ import java.math.RoundingMode
 
 data class BillToolResult(
     val items: List<BillTableDataDTO>,
+    val totalCount: Int,
+    val truncated: Boolean
+)
+
+data class FixedBillToolResult(
+    val items: List<FixedBillDTO>,
     val totalCount: Int,
     val truncated: Boolean
 )
@@ -54,7 +62,8 @@ class MCPToolsConfig(
     private val billService: BillService,
     private val cardService: CardService,
     private val goalService: GoalService,
-    private val termsAndPrivacyService: TermsAndPrivacyService
+    private val termsAndPrivacyService: TermsAndPrivacyService,
+    private val fixedBillService: FixedBillService
 ) {
 
     private val log: KLogger = KotlinLogging.logger {  }
@@ -89,6 +98,16 @@ class MCPToolsConfig(
     @Tool(value = ["Load card IDs and names for the authenticated user"])
     fun loadUserCards(): List<CardDTO> =
         cardService.listUserCards()
+
+    @Tool(value = ["List the authenticated user's active recurring bill templates, including card, amount and generation strategy. This list is not limited to a billing month."])
+    fun loadFixedBills(): FixedBillToolResult {
+        val bills = fixedBillService.listFixedBills().filter { it.active }
+        return FixedBillToolResult(
+            bills.take(OpenAiModelConfig.MCP_MAX_BILL_ROWS),
+            bills.size,
+            bills.size > OpenAiModelConfig.MCP_MAX_BILL_ROWS
+        )
+    }
 
     @Tool(value = ["Load credit‐card expenses for a given month"])
     fun loadCardTableData(
