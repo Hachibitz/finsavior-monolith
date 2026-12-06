@@ -58,6 +58,12 @@ Savi can list the authenticated user's active fixed-bill templates independently
 of the selected month. Advanced chat models use `reasoning_effort=none` with
 Chat Completions so that function tools remain available.
 
+Authenticated users can anticipate the next calendar year's active annual
+fixed-bill entries with `POST /bill/fixed/generate-next-year?year=YYYY`.
+It creates missing months from the template start date through December,
+preserves existing entries, and does not include monthly-strategy templates.
+Repeating it (or the January scheduler) may recreate individually deleted months.
+
 The `purchase_date` column stores the actual date independently of `bill_date`,
 which is the billing month. Newly created installments keep the original
 purchase date across all installments. Previously stored dates are not rewritten.
