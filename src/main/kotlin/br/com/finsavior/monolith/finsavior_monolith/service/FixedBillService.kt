@@ -19,6 +19,8 @@ import mu.KLogger
 import mu.KotlinLogging
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -75,8 +77,7 @@ class FixedBillService(
      */
     @Transactional
     fun generateYearlyInstancesForActiveBills() {
-        val activeFixedBills = fixedBillRepository.findAllByActiveTrue()
-            .filter { it.generationStrategy == FixedBillGenerationStrategyEnum.YEARLY_UPFRONT }
+        val activeFixedBills = fixedBillRepository.lockAllActiveByStrategy(FixedBillGenerationStrategyEnum.YEARLY_UPFRONT)
         if (activeFixedBills.isEmpty()) return
 
         val current = BillDateUtils.currentMonthYear()
@@ -91,34 +92,60 @@ class FixedBillService(
      */
     @Transactional
     fun generateCurrentMonthInstancesForActiveMonthlyBills() {
-        val activeFixedBills = fixedBillRepository.findAllByActiveTrue()
-            .filter { it.generationStrategy == FixedBillGenerationStrategyEnum.MONTHLY_FIRST_DAY }
+        val activeFixedBills = fixedBillRepository.lockAllActiveByStrategy(FixedBillGenerationStrategyEnum.MONTHLY_FIRST_DAY)
         if (activeFixedBills.isEmpty()) return
 
         val currentMonth = BillDateUtils.currentMonthYear().toBillDate()
         generateMissingInstances(activeFixedBills, listOf(currentMonth))
     }
 
-    private fun generateMissingInstances(fixedBills: List<FixedBill>, targetMonths: List<String>) {
+    @Transactional
+    fun generateNextYearInstances(year: Int): Int {
+        require(year == LocalDate.now().year + 1) { "Só é possível antecipar o próximo ano" }
+        val user = userService.getUserByContext()
+        val fixedBills = fixedBillRepository.lockActiveForUserByStrategy(
+            user.id!!, FixedBillGenerationStrategyEnum.YEARLY_UPFRONT
+        )
+        return generateMissingInstances(
+            fixedBills,
+            BillDateUtils.monthsThroughDecember(BillDateUtils.MonthYear(1, year))
+        )
+    }
+
+    private fun generateMissingInstances(fixedBills: List<FixedBill>, targetMonths: List<String>): Int {
         val affectedUserIds = mutableSetOf<Long>()
+        var generatedCount = 0
 
         fixedBills.forEach { fixedBill ->
             val existingMonths = billTableDataRepository
-                .findAllByFixedBillId(fixedBill.id!!)
+                .lockAllByFixedBillId(fixedBill.id!!)
                 .map { it.billDate }
                 .toSet()
 
-            val missingMonths = targetMonths.filter { it !in existingMonths }
+            val start = BillDateUtils.parse(fixedBill.startBillDate)
+            val startMonth = YearMonth.of(start.year, start.monthId)
+            val missingMonths = targetMonths.filter {
+                val month = BillDateUtils.parse(it)
+                it !in existingMonths && !YearMonth.of(month.year, month.monthId).isBefore(startMonth)
+            }
             if (missingMonths.isEmpty()) return@forEach
 
             missingMonths.forEach { billDate ->
                 billTableDataRepository.save(fixedBill.toBillTableData(billDate))
             }
+            generatedCount += missingMonths.size
             fixedBill.user.id?.let { affectedUserIds.add(it) }
             log.info("Conta fixa ${fixedBill.id}: geradas ${missingMonths.size} instância(s) para ${missingMonths}")
         }
 
-        affectedUserIds.forEach { billCacheService.evictUserCaches(it) }
+        if (affectedUserIds.isNotEmpty()) {
+            TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+                override fun afterCommit() {
+                    affectedUserIds.forEach { billCacheService.evictUserCaches(it) }
+                }
+            })
+        }
+        return generatedCount
     }
 
     @Transactional(readOnly = true)
@@ -244,8 +271,8 @@ class FixedBillService(
     }
 
     private fun getOwnedFixedBill(id: Long, userId: Long): FixedBill {
-        val fixedBill = fixedBillRepository.findById(id)
-            .orElseThrow { IllegalArgumentException("Conta fixa não encontrada") }
+        val fixedBill = fixedBillRepository.lockById(id)
+            ?: throw IllegalArgumentException("Conta fixa não encontrada")
         if (fixedBill.user.id != userId) {
             throw UnauthorizedException("Você não tem permissão para acessar esta conta fixa")
         }

@@ -15,16 +15,70 @@ import br.com.finsavior.monolith.finsavior_monolith.repository.InstallmentReposi
 import br.com.finsavior.monolith.finsavior_monolith.util.BillDateUtils
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.math.BigDecimal
+import java.time.LocalDate
 import java.util.Optional
 
 class FixedBillManagementTest {
+
+    @BeforeEach
+    fun beginSynchronization() = TransactionSynchronizationManager.initSynchronization()
+
+    @AfterEach
+    fun endSynchronization() = TransactionSynchronizationManager.clearSynchronization()
+
+    @Test
+    fun `advance generates only missing months for active yearly templates owned by user`() {
+        val fixedBills = mock<FixedBillRepository>()
+        val bills = mock<BillTableDataRepository>()
+        val cache = mock<BillCacheService>()
+        val users = mock<UserService>()
+        val user = User().copy(id = 1L)
+        val year = LocalDate.now().year + 1
+        val yearly = FixedBill(
+            id = 2L, user = user, billName = "Gym", billValue = BigDecimal("185.00"),
+            billType = BillTypeEnum.EXPENSE, billTable = BillTableEnum.CREDIT_CARD,
+            startBillDate = "Mar $year", generationStrategy = FixedBillGenerationStrategyEnum.YEARLY_UPFRONT
+        )
+        val future = FixedBill(
+            id = 3L, user = user, billName = "Future", billValue = BigDecimal.TEN,
+            billType = BillTypeEnum.EXPENSE, billTable = BillTableEnum.MAIN,
+            startBillDate = "Jan ${year + 1}", generationStrategy = FixedBillGenerationStrategyEnum.YEARLY_UPFRONT
+        )
+        val existing = BillTableData(
+            id = 10L, userId = 1L, billType = BillTypeEnum.EXPENSE, billDate = "Mar $year",
+            billName = "Custom", billValue = BigDecimal("100.00"), billTable = BillTableEnum.CREDIT_CARD,
+            billCategory = null, isPaid = true, fixedBill = yearly
+        )
+        val saved = mutableListOf(existing)
+        whenever(users.getUserByContext()).thenReturn(user)
+        whenever(fixedBills.lockActiveForUserByStrategy(1L, FixedBillGenerationStrategyEnum.YEARLY_UPFRONT))
+            .thenReturn(listOf(yearly, future))
+        whenever(bills.lockAllByFixedBillId(2L)).thenAnswer { saved.toList() }
+        whenever(bills.save(any<BillTableData>())).thenAnswer {
+            it.getArgument<BillTableData>(0).also(saved::add)
+        }
+
+        val service = FixedBillService(fixedBills, bills, cache, users)
+        assertEquals(9, service.generateNextYearInstances(year))
+        assertEquals((3..12).map { BillDateUtils.MonthYear(it, year).toBillDate() }, saved.map { it.billDate })
+        assertEquals(true, existing.isPaid)
+        assertEquals("Custom", existing.billName)
+        assertEquals(0, service.generateNextYearInstances(year))
+        assertThrows(IllegalArgumentException::class.java) { service.generateNextYearInstances(year + 1) }
+        TransactionSynchronizationManager.getSynchronizations().forEach { it.afterCommit() }
+        verify(cache).evictUserCaches(1L)
+    }
 
     @Test
     fun `migrating fixed bill from monthly to yearly upfront materializes remaining months`() {
@@ -52,7 +106,7 @@ class FixedBillManagementTest {
 
         val savedInstances = mutableListOf<BillTableData>()
         whenever(userService.getUserByContext()).thenReturn(user)
-        whenever(fixedBills.findById(2L)).thenReturn(Optional.of(fixedBill))
+        whenever(fixedBills.lockById(2L)).thenReturn(fixedBill)
         whenever(fixedBills.save(any<FixedBill>())).thenAnswer { it.getArgument<FixedBill>(0) }
         whenever(bills.findAllByFixedBillId(2L)).thenReturn(
             listOf(
@@ -71,12 +125,15 @@ class FixedBillManagementTest {
                 )
             )
         )
+        val existingInstances = bills.findAllByFixedBillId(2L)
+        whenever(bills.lockAllByFixedBillId(2L)).thenReturn(existingInstances)
         whenever(bills.save(any<BillTableData>())).thenAnswer {
             it.getArgument<BillTableData>(0).also(savedInstances::add)
         }
 
         val service = FixedBillService(fixedBills, bills, cache, userService)
         val result = service.migrateStrategy(2L, FixedBillGenerationStrategyEnum.YEARLY_UPFRONT)
+        TransactionSynchronizationManager.getSynchronizations().forEach { it.afterCommit() }
 
         assertEquals(FixedBillGenerationStrategyEnum.YEARLY_UPFRONT, result.generationStrategy)
         val expectedMissingCount = BillDateUtils.monthsThroughDecember(BillDateUtils.currentMonthYear()).size - 1
@@ -121,7 +178,7 @@ class FixedBillManagementTest {
         )
 
         whenever(userService.getUserByContext()).thenReturn(user)
-        whenever(fixedBills.findById(2L)).thenReturn(Optional.of(fixedBill))
+        whenever(fixedBills.lockById(2L)).thenReturn(fixedBill)
         whenever(fixedBills.save(any<FixedBill>())).thenAnswer { it.getArgument<FixedBill>(0) }
         whenever(bills.findAllByFixedBillId(2L)).thenReturn(listOf(paidPast, openCurrent))
         whenever(bills.save(any<BillTableData>())).thenAnswer { it.getArgument<BillTableData>(0) }
@@ -171,7 +228,7 @@ class FixedBillManagementTest {
         )
 
         whenever(userService.getUserByContext()).thenReturn(user)
-        whenever(fixedBills.findById(2L)).thenReturn(Optional.of(fixedBill))
+        whenever(fixedBills.lockById(2L)).thenReturn(fixedBill)
         whenever(bills.findAllByFixedBillId(2L)).thenReturn(listOf(paidPast, openCurrent))
 
         val service = FixedBillService(fixedBills, bills, cache, userService)
